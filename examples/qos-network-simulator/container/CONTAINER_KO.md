@@ -10,7 +10,7 @@ Web과 SimulatorControl을 **특권 컨트롤 컨테이너 1개**로 실행합�
 
 ## 호스트에 여전히 필요한 것
 
-- Linux, root(`sudo`), Podman 4+, 커널 netns/veth/bridge/PRIO/TBF/netem (BBR 선택 시 BBR).
+- Linux, root(`sudo`), Podman 4+, 커널 netns/veth/bridge/HTB/fq_codel/netem (BBR 선택 시 BBR).
 - 실행 중인 Pullpiri 플랫폼(apiserver, ActionController, NodeAgent)과 `systemd/30-runtime-pods.conf` 적용,
   `/etc/pullpiri/settings.yaml`.
 - root Podman 소켓 `/run/podman/podman.sock` (`systemctl enable --now podman.socket`).

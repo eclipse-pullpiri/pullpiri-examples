@@ -23,7 +23,7 @@ cd "$SIM/container"
 | 구분 | 컨테이너가 대신함 (호스트 설치 불필요) | 호스트에 계속 필요 |
 |---|---|---|
 | 소프트웨어 | Node.js, Python 3, PyYAML, iproute2, ethtool, iptables, `podman-remote`, Rust 빌드 환경 | Podman 4+, root 권한(`sudo`), Docker/Podman 이미지 빌드 환경 |
-| 커널 | 없음 | network namespace, veth, bridge, PRIO, TBF, netem, u32, matchall, (선택) BBR |
+| 커널 | 없음 | network namespace, veth, bridge, HTB, fq_codel, netem, (선택) BBR, 분류용 tc eBPF |
 | 플랫폼 | 없음 | 실행 중인 Pullpiri(apiserver, ActionController, NodeAgent), `systemd/30-runtime-pods.conf` 적용, `/etc/pullpiri/settings.yaml` |
 | 소켓·경로 | 없음 | root Podman 소켓 `/run/podman/podman.sock`, `/run/netns`, `/run/pullpiri-qos`, 호스트 journal |
 | QoS Manager | 이미지 빌드만 | `pullpiri-qosnetworkmanager` 컨테이너는 플랫폼 설치(`PULLPIRI_QOS=on`)가 시작 |
@@ -44,7 +44,7 @@ cd "$SIM/container"
 
 필요 소프트웨어: Node.js 18 이상, Python 3 및 PyYAML 6.x, Podman, systemd,
 iproute2, ethtool이며, 컨테이너 밖에서 빌드할 때만 Rust 빌드 의존성이 필요합니다(컨테이너 빌드에는 포함됨). 커널은 network namespace,
-veth, bridge, PRIO, TBF, netem, u32, matchall을 지원해야 합니다.
+veth, bridge, HTB, fq_codel, netem을 지원해야 합니다. eBPF 분류기 빌드는 tc eBPF(TCX)를 쓰고, 대체 경로(CLI)에는 u32, matchall도 필요합니다.
 `simulator-wireless.yaml`에서 BBR을 선택했다면 BBR 지원도 필요합니다.
 Web 실행에는 npm 패키지가 필요하지 않으며 선택적 브라우저 테스트만 Playwright를 사용합니다.
 
@@ -254,17 +254,23 @@ CONFIG는 페이지 메모리에 있으므로 새로고침하면 기본값으로
 
 ## 7. 동작과 제약
 
-제품 배분기가 목표를 계산하며 PRIO + 흐름별 TBF가 상한을 적용합니다.
-할당 0은 8kbit/s(1,000 bytes/s)로 처리하며 엄격한 0bps가 아닙니다.
+제품 배분기가 목표를 계산하며 HTB class가 이를 적용하고, class마다 fq_codel 리프가 큐 지연을 낮춥니다.
+Model class는 배분된 속도(rate)를 보장하고, 인터페이스에서 쓰지 않는 대역폭을 선언한 목표(ceil, 목표가 없으면
+전체 예산)까지 빌려 쓰며, QoS 등급 순서(HTB prio: Emergency 0, Realtime 1, Deadline 2, BestEffort 3, 미분류 4)로 빌립니다.
+할당 0은 8 KB/s(64 kbit/s)로 처리하며 엄격한 0bps가 아닙니다.
 유지 트래픽을 예산에 포함하므로 양수 할당도 조금 줄 수 있습니다. QoS 없는 Downlink 트래픽은
 분류된 흐름에 배분하고 남은 용량을 쓰며, Uplink는 미분류 트래픽용으로 5%(최소 1 Mbps)를 남깁니다.
-HTB처럼 쓰지 않는 대역폭을 빌려 쓰는 기능은 없습니다. 승인된 인터페이스 하나에서 최대 15개의
-흐름을 분류할 수 있고, 마지막 PRIO band는 분류되지 않은 트래픽용입니다.
-PRIO band는 QoS 등급 순서(Emergency → Realtime → Deadline → BestEffort)로 배치하고,
+승인된 인터페이스 하나에서 최대 15개의 흐름을 분류할 수 있고, class minor 0x10은 분류되지 않은 트래픽용입니다.
+class는 QoS 등급 순서(Emergency → Realtime → Deadline → BestEffort)로 배치하고,
 같은 등급 안에서는 등록 순서를 따릅니다.
 
+`container/build-images.sh`가 만드는 QoS Manager 이미지는 고정된 `PULLPIRI_REF`의 Pullpiri를 clone해 빌드하므로,
+그 ref에 HTB 변경이 포함되어야 HTB + fq_codel이 적용됩니다. QoS 상태의 `scheduler`(`htb-fq_codel`)나
+`tc qdisc show`(`htb 7a:` / `htb 7b:`)로 확인하세요. 이미지 태그 `qos-tbf`는 이전 이름을 그대로 쓴 것입니다.
+8 KB/s 하한은 같은 Pullpiri 변경에 포함되어 있어, 이전 ref에서는 1 KB/s입니다.
+
 헤더, 패킷화, 버퍼, 손실, 재전송 때문에 payload 실측은 설정값과 다를 수 있습니다.
-1KB/s는 TCP 윈도우 크기나 매초 ACK 발생 보장이 아닙니다.
+8 KB/s는 TCP 윈도우 크기나 매초 ACK 발생 보장이 아닙니다.
 무선 0은 netem 100% loss이며 완전 단절 후 즉시 복구를 보장하지 않습니다.
 실제 지도 파일의 내용/무결성을 검증하는 예제는 아닙니다.
 

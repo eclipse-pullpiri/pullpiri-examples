@@ -52,8 +52,8 @@ receiver throughput lower.
 
 ## Simulator Screens
 
-The Web is a demonstration of product QoS, not a production deployment component.
-The captures below illustrate the dashboard and CONFIG layout. Values shown are
+The Web is a simulator for comparing product QoS, not a production deployment component.
+The captures below show the dashboard and CONFIG layout. Values shown are
 capture-time settings; use the documented defaults and your saved CONFIG for a run.
 
 ### Web Dashboard
@@ -72,6 +72,54 @@ CONFIG selects Model deployment, QoS levels, optional minima, download sizes, th
 Traffic Generator (protocol, TCP congestion control, max rate) and radio/driving conditions. See [Screens and CONFIG](CONFIGURATION.md)
 for the meaning of each field. These settings control the simulator, not production NIC provisioning.
 
+## What can be tested
+
+| Test | CONFIG | What to look at |
+|---|---|---|
+| Priority protection when capacity drops | 4G/5G ranges (default route 4G → 5G → 4G → 5G) or equal Min/Max for a fixed capacity | Emergency and Realtime RX of the QoS branch against Original |
+| Wireless loss | PER (%) of each radio, 0 to 100 | RX of every Model and Deadline completion |
+| Lending and reclaim of idle capacity | Lower the sender max rate of a higher Model, or use a fixed capacity | `borrowing` (`state`, `poolKbit`, `borrowedKbit`) and `kernelCeilMbps` in the QoS state |
+| Deadline | Download (MB) of the Deadline Model, playback rate | Received bytes, `secondsLeft`, receiver completion counters |
+| Transport behaviour | Traffic Generator: protocol, BBR / CUBIC / Reno, UDP rate adaptation | How each flow reacts under the same QoS |
+| Direction | Download or Upload | Downlink HTB on the WAN bridge, Uplink HTB on the modem interface |
+| Recovery of a preempted flow | Fixed 4G below Emergency + Realtime (for example 15 Mbps), then fixed 5G | Time until the Deadline flow is back above 10 Mbps |
+
+Not covered by this example: a real modem or vehicle; the eBPF path when the image is built without nightly and
+`bpf-linker` (the CLI fallback classifier is used then); the HTB Burst setting; more than four Model types on a small
+budget; repeatability (the 4G/5G capacity sequence is random unless Min and Max are equal).
+
+## Tests run so far
+
+These runs used the HTB + fq_codel change of [eclipse-pullpiri/pullpiri#562](https://github.com/eclipse-pullpiri/pullpiri/pull/562)
+on one lab host, in December 2026. Where noted, a second lab host (LXC) reported the same kind of run.
+Setup: 75 s run (distance 2.5 km, speed Min = Max = 120 km/h, playback 1×), Deadline Model with TCP and 125 MB, the other three
+Models UDP with rate adaptation on, 4G 8 to 25 Mbps / 5G 50 to 100 Mbps changing every 3 s unless a fixed capacity is stated.
+Deadline received by the QoS branch (MB, one value per run, TCP BBR):
+
+| Condition | 1 KB/s preempted floor | 8 KB/s preempted floor |
+|---|---|---|
+| PER 0 % | 57.1, 0.2 | 122.3, 115.1, 123.0 |
+| PER 1 % | 0.2, 125.0 | 125.0, 106.2, 119.9 |
+| PER 3 % | 59.8, 125.0 | 119.6, 125.0, 92.6 |
+| Fixed 4G 15 Mbps for 18 s, then fixed 5G 80 Mbps, PER 3 % | 0.2, 0.2, 0.2 | 119.5, 119.6, 118.2 |
+
+- With TCP BBR a Deadline flow that stayed at the 1 KB/s floor for about 18 s stalled near 0 Mbps after capacity returned in
+  some runs. The second host recorded `ss -ti` for this: the BBR pacing rate stayed at about 7.5 kbit/s with the 1 KB/s floor and
+  left that state after about 8 s with the 8 KB/s floor (3 of 3 controlled runs each: 0.18 / 51.2 / 0.17 MB against 90.0 / 122.2 / 121.8 MB).
+- With TCP CUBIC the floor made no difference (about 27 MB in the fixed-capacity run, limited by 3 % PER).
+- Emergency received more than the Original branch in every one of the nine runs with the 8 KB/s floor, Realtime in eight.
+  VideoStream (BestEffort) received less in every run (about 72 to 74 % less at 3 % PER). The second host attributed about half of
+  that drop to the simulator's UDP rate adaptation (`UDP_LOSS_HOLD` 2 % is below the 3 % PER); with adaptation off VideoStream
+  received more, but the advantage of QoS for Emergency disappeared.
+- Deadline completed (125 MB) in 2 of the 9 runs with the 8 KB/s floor: **completion by the deadline is not guaranteed.**
+- The second host also ran Upload (PER 0 / 1 / 3 % and the fixed-capacity case) and an image built with nightly and `bpf-linker`
+  reported the eBPF classifier (`ebpf-model-wan-ip`, TCX) in three runs on the first host.
+
+Limits: two to three runs per condition, a random capacity sequence, CLI fallback classifier in most runs, and a single run is not
+proof of improvement. Details and the product-side measurements are in the
+[Network QoS guide](https://github.com/eclipse-pullpiri/pullpiri/blob/main/doc/guides/network-qos.md).
+
+
 ## Documentation
 
 1. [Installation and initial configuration](INSTALL_RUN.md): prerequisites, builds and first start.
@@ -82,8 +130,9 @@ for the meaning of each field. These settings control the simulator, not product
 
 For submitted request details, see [Submitted YAML](YAML_VIEW.md).
 
-The Web listener is configured in `config/web.conf`. Stock-kernel PRIO classification
-and per-flow TBF enforce limits; no custom kernel module is needed. A zero allocation
-retains a 1,000-bytes/s (8-kbit/s) maintenance floor, so it is not a complete block.
+The Web listener is configured in `config/web.conf`. Stock-kernel HTB classes with fq_codel
+leaves enforce guarantees and ceilings and let idle bandwidth be borrowed; no custom kernel
+module is needed. A zero allocation
+retains an 8 KB/s (64 kbit/s) maintenance floor (1 KB/s before the HTB change of eclipse-pullpiri/pullpiri#562), so it is not a complete block.
 There is no ACK injection or receiver read suspension. The unauthenticated HTTP
 interface is intended only for access-controlled lab networks.

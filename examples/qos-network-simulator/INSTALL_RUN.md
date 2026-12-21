@@ -23,7 +23,7 @@ The container is **packaging, not a sandbox.** It uses the host's network namesp
 | Area | Provided by the container (no host install) | Still required on the host |
 |---|---|---|
 | Software | Node.js, Python 3, PyYAML, iproute2, ethtool, iptables, `podman-remote`, Rust build environment | Podman 4+, root (`sudo`), image build capability |
-| Kernel | none | network namespaces, veth, bridge, PRIO, TBF, netem, u32, matchall, (optional) BBR |
+| Kernel | none | network namespaces, veth, bridge, HTB, fq_codel, netem, (optional) BBR; tc eBPF for classification |
 | Platform | none | running Pullpiri (apiserver, ActionController, NodeAgent), `systemd/30-runtime-pods.conf` applied, `/etc/pullpiri/settings.yaml` |
 | Sockets/paths | none | root Podman socket `/run/podman/podman.sock`, `/run/netns`, `/run/pullpiri-qos`, host journal |
 | QoS Manager | image build only | the `pullpiri-qosnetworkmanager` container is started by the platform installer (`PULLPIRI_QOS=on`) |
@@ -44,7 +44,7 @@ example workers before changing the deployment.
 
 Required: Node.js 18+, Python 3 with PyYAML 6.x, Podman, systemd, iproute2,
 ethtool, and, for builds outside the container, Rust build dependencies (the container build already includes them). Kernel network namespaces,
-veth, bridge, PRIO, TBF, netem, u32 and matchall classifiers must be available.
+veth, bridge, HTB, fq_codel and netem must be available. The eBPF classifier build uses tc eBPF (TCX); the CLI fallback also needs the u32 and matchall classifiers.
 BBR must be available if selected in `simulator-wireless.yaml`.
 The normal Web backend uses Node built-ins; npm installation is not required.
 Only optional browser tests require Playwright.
@@ -256,17 +256,25 @@ from worker readiness.
 
 ## 7. Behavior and limits
 
-The product allocator determines targets; PRIO with per-flow TBF enforces ceilings.
-Zero allocation maps to 8kbit/s (1,000 bytes/s), not strict zero. Floors are
+The product allocator determines targets; HTB classes enforce them and an fq_codel leaf per
+class keeps queueing delay low. Each Model class guarantees its allocated rate (rate), may borrow
+idle capacity of the interface up to its declared target (ceil; the whole budget when no target is
+declared) and borrows in QoS level order (HTB prio: Emergency 0, Realtime 1, Deadline 2,
+BestEffort 3, unclassified 4).
+Zero allocation maps to 8 KB/s (64 kbit/s), not strict zero. Floors are
 budgeted, so positive targets can be reduced slightly. Downlink traffic without QoS uses the
 capacity left after classified flows; Uplink keeps a 5% reserve (min 1 Mbps) for unclassified traffic.
-Unused-bandwidth borrowing is not provided. One approved interface scope supports up to
-15 classified flows; PRIO's last band is reserved for unclassified traffic.
-PRIO bands are laid out in QoS level order (Emergency, Realtime, Deadline, BestEffort);
-within a level they follow registration order.
+One approved interface scope supports up to 15 classified flows; class minor 0x10 is reserved
+for unclassified traffic. Classes are laid out in QoS level order (Emergency, Realtime, Deadline,
+BestEffort); within a level they follow registration order.
+
+The QoS Manager image built by container/build-images.sh clones Pullpiri at the pinned
+PULLPIRI_REF, so it contains HTB + fq_codel only when that ref includes the HTB change.
+Check "scheduler" in the QoS state (htb-fq_codel) or tc qdisc show (htb 7a: / htb 7b:).
+The image tag qos-tbf is a historical name. The 8 KB/s floor is part of the same Pullpiri change: an older ref uses 1 KB/s.
 
 Headers, packetization, buffers, loss and retransmissions affect payload goodput.
-A 1KB/s floor is neither a TCP window nor a guarantee of one ACK per second.
+An 8 KB/s floor is neither a TCP window nor a guarantee of one ACK per second.
 Wireless zero uses 100% netem loss. Immediate recovery after complete outage is
 not guaranteed. This example does not validate real map file contents.
 

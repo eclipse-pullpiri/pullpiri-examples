@@ -11,7 +11,7 @@ namespaces, `tc`, iptables and Podman.
 
 ## Still required on the host
 
-- Linux, root (`sudo`), Podman 4+, kernel netns/veth/bridge/PRIO/TBF/netem (BBR if selected).
+- Linux, root (`sudo`), Podman 4+, kernel netns/veth/bridge/HTB/fq_codel/netem (BBR if selected).
 - A running Pullpiri platform (apiserver, ActionController, NodeAgent) with
   `systemd/30-runtime-pods.conf` applied, and `/etc/pullpiri/settings.yaml`.
 - The root Podman socket `/run/podman/podman.sock` (`systemctl enable --now podman.socket`).
